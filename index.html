@@ -25,10 +25,19 @@
   .eyes button { border:1px solid var(--line); background:#fff; border-radius:7px; padding:6px 2px; font-size:11px; cursor:pointer; color:var(--ink); font-family:inherit; }
   .rend { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:8px; }
   .rend button { border:1px solid var(--ink); background:var(--ink); color:#fff; border-radius:7px; padding:7px 2px; font-size:12px; cursor:pointer; font-family:inherit; }
+  .rend button.lite { background:#fff; color:var(--ink); border-color:var(--line); }
   .rend button:disabled { opacity:.5; cursor:wait; }
   .ropt { display:grid; grid-template-columns:1.3fr 1fr; gap:4px; margin-top:8px; }
   .ropt select { font-family:inherit; font-size:11px; padding:5px; border:1px solid var(--line); border-radius:7px; background:#fff; }
   .rstop { width:100%; margin-top:4px; border:1px solid var(--line); background:#fff; border-radius:7px; padding:6px; font-size:12px; cursor:pointer; font-family:inherit; }
+  #walkHud { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); display:none; flex-direction:column; align-items:center; gap:8px; z-index:40; font-size:12px; }
+  #walkHud.on { display:flex; }
+  #walkHud .wt { background:rgba(30,29,27,.78); color:#fff; padding:8px 14px; border-radius:9px; display:flex; gap:12px; align-items:center; }
+  #walkHud .wb button, #walkHud .wpad button { border:0; border-radius:8px; padding:8px 12px; background:#fff; font-family:inherit; font-size:12px; cursor:pointer; margin:0 2px; }
+  #walkHud .wpad { display:grid; grid-template-columns:repeat(3,44px); grid-template-rows:repeat(2,40px); gap:4px; }
+  #walkHud .wpad button:nth-child(1) { grid-column:2; grid-row:1; } #walkHud .wpad button:nth-child(2) { grid-column:1; grid-row:2; }
+  #walkHud .wpad button:nth-child(3) { grid-column:2; grid-row:2; } #walkHud .wpad button:nth-child(4) { grid-column:3; grid-row:2; }
+  .rend button:disabled { background:#bbb; border-color:#bbb; }
   .rmsg { font-size:11px; color:var(--sub); margin-top:5px; min-height:14px; }
   #gal { position:fixed; inset:0; background:rgba(20,19,18,.82); z-index:50; display:none; overflow:auto; padding:28px; }
   #gal.on { display:block; }
@@ -100,6 +109,14 @@
       <label><span id="secName">단면 위치</span> <b id="secVal"></b></label>
       <input id="secPos" type="range" min="0" max="1" step="0.005" value="0.5">
     </div>
+  </div>
+
+  <div class="sec"><b>둘러보기</b>
+    <div class="rend"><button id="bWalk">걸어서 둘러보기</button><button id="bVR">VR로 들어가기</button></div>
+    <div class="rend"><button id="bTour" style="grid-column:1/-1">자동 둘러보기 (입구부터 전 층)</button></div>
+    <div class="rend"><button id="bDoor" class="lite">문 열기</button><label class="tg" style="margin:0;align-self:center"><input type="checkbox" id="bSolid"> 걸을 때 벽에 막히기</label></div>
+    <div id="tourMsg" class="rmsg"></div>
+    <div class="rmsg">아이레벨 시점을 고른 뒤 누르면 그 자리에서 시작해요. VR은 헤드셋 브라우저에서 열어야 해요.</div>
   </div>
 
   <div class="sec"><b>아이레벨 시점 (눈높이 1.6m)</b>
@@ -1202,11 +1219,17 @@ function furniture(f, key) {
   flushProducts(P);
   populate(f, key, L);
 }
+const DOORS = []; let doorsOpen = false; window.__doors = () => DOORS;
 function doors(f, c, list, z0 = f.level, wallTop = f.top - SLAB) {
   list.forEach(r => {
     const ev = r[4] === 'ev', rr = r.slice(0, 4), vertical = (rr[3] - rr[1]) > (rr[2] - rr[0]);
     const thin = vertical ? [(rr[0] + rr[2]) / 2 - 0.5, rr[1], (rr[0] + rr[2]) / 2 + 0.5, rr[3]] : [rr[0], (rr[1] + rr[3]) / 2 - 0.5, rr[2], (rr[1] + rr[3]) / 2 + 0.5];
-    box(f.g, c, thin, z0, 2.1, ev ? M.evDoor : M.door);
+    const leaf = box(f.g, c, thin, z0, 2.1, ev ? M.evDoor : M.door);
+    // 열고 닫기: 일반 문은 한쪽 끝을 경첩으로 90° 회전, 엘리베이터 문은 옆으로 밀림
+    leaf.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(leaf), L = vertical ? bb.max.z - bb.min.z : bb.max.x - bb.min.x;
+    const piv = new THREE.Group(), hx = vertical ? (bb.min.x + bb.max.x) / 2 : bb.min.x, hz = vertical ? bb.max.z : (bb.min.z + bb.max.z) / 2;
+    piv.position.set(hx, 0, hz); f.g.add(piv); leaf.position.x -= hx; leaf.position.z -= hz; piv.add(leaf);
+    DOORS.push({ piv, ev, vertical, L, t: 0 });
     if (wallTop - z0 > 2.15) box(f.g, c, rr, z0 + 2.1, Math.min(wallTop - z0 - 2.1, r[6] ?? 99), M.wall);
   });
 }
@@ -2061,7 +2084,6 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight); labelR.setSize(innerWidth, innerHeight);
 });
 function tick() {
-  requestAnimationFrame(tick);
   if (PT_BUSY) return;   // 사진 렌더(경로 추적) 중에는 화면 갱신을 멈춤
   if (Math.abs(explode - explodeT) > 0.001) {
     explode += (explodeT - explode) * 0.12;
@@ -2075,8 +2097,12 @@ function tick() {
     if (fly.f0 !== fly.f1) { camera.fov = fly.f0 + (fly.f1 - fly.f0) * e; camera.updateProjectionMatrix(); }
     if (fly.k >= 1) fly = null;
   }
-  fadeNeighbors();
-  controls.update(); renderer.render(scene, camera); labelR.render(scene, camera);
+  DOORS.forEach(d => { const t = doorsOpen ? 1 : 0; if (Math.abs(d.t - t) < 0.001) return; d.t += (t - d.t) * 0.12; if (Math.abs(d.t - t) < 0.002) d.t = t;
+    if (d.ev) d.piv.position[d.vertical ? 'z' : 'x'] = (d.piv.userData.p0 ??= d.piv.position[d.vertical ? 'z' : 'x']) + (d.vertical ? -1 : 1) * d.L * 0.95 * d.t;
+    else d.piv.rotation.y = -Math.PI / 2 * d.t; });
+  if (TOUR.on) tourStep();
+  else if (WALK.on) walkStep(); else if (!renderer.xr.isPresenting) { fadeNeighbors(); controls.update(); }
+  renderer.render(scene, camera); if (!renderer.xr.isPresenting) labelR.render(scene, camera);
 }
 const _ray = new THREE.Ray(), _hit = new THREE.Vector3(), FOCUS = [[7.5, 1.5, -9], [7.5, 14, -9], [7.5, 28, -9], [0.5, 14, -9], [14.5, 14, -9], [7.5, 14, -0.5], [7.5, 14, -17.5]].map(p => new THREE.Vector3(...p));
 function fadeNeighbors() {
@@ -2089,7 +2115,237 @@ function fadeNeighbors() {
     u.mats.forEach(m => { m.transparent = u.op < 1; m.opacity = u.op; m.depthWrite = u.op > 0.5; m.needsUpdate = true; });
   });
 }
-tick();
+/* ==========================================================
+   걸어서 둘러보기 (1인칭) + VR
+   - 화면: 마우스 끌기로 둘러보기, W A S D / 방향키로 걷기, Shift 빠르게, Q·E 또는 화면 버튼으로 위·아래층, Esc 나가기
+   - VR: 헤드셋 브라우저에서 'VR로 들어가기' → 왼쪽 스틱 걷기, 오른쪽 스틱 좌우 돌기, 트리거·A/X 버튼으로 위층/아래층
+   - 벽·유리벽은 통과하지 않음 (도면 벽 기준)
+   ========================================================== */
+const WALK = { on: false, x: 8, y: 2.6, f: 'F1', yaw: Math.PI / 2, pitch: 0, keys: {}, last: 0 };
+const WALK_FLOORS = ['B1', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7'];
+const WSEG = {};   // 층별 벽 선분 (m)
+function wallSegs(fid) {
+  if (WSEG[fid]) return WSEG[fid];
+  const key = fid === 'F6' ? 'F5' : fid, segs = [], skip = (D.wallSkip || {})[key] || [];
+  const addRing = r => { for (let i = 0; i < r.length; i++) { const a = r[i], c = r[(i + 1) % r.length]; segs.push([a[0] / 1000, a[1] / 1000, c[0] / 1000, c[1] / 1000]); } };
+  (D.walls[key] || []).forEach((w, i) => { if (!skip.includes(i)) w.p.forEach(addRing); });
+  ((D.winWalls || {})[key] || []).forEach(g => g.all.forEach(addRing));
+  const glass = { F3: [[[11990, 14100], [11990, 16900]]], F5: [[[5850, 11925], [10950, 11925]], [[5700, 12275], [5700, 13750]], [[11000, 11024], [11000, 6885], [11075, 6515], [11278, 6213], [11580, 6009], [11950, 5935]]], F7: [[[2900, 9825], [2900, 12150]]] };
+  (glass[key] || []).forEach(pl => { for (let i = 0; i + 1 < pl.length; i++) segs.push([pl[i][0] / 1000, pl[i][1] / 1000, pl[i + 1][0] / 1000, pl[i + 1][1] / 1000]); });
+  const ol = D.outline[key]; if (ol) addRing(ol.map(p => [p[0], p[1]]));
+  return (WSEG[fid] = segs);
+}
+function blocked(fid, x, y, r = 0.28) {
+  if (!WALK.solid) return false;   // 기본: 벽을 통과해 자유롭게 이동
+  for (const s of wallSegs(fid)) { const dx = s[2] - s[0], dy = s[3] - s[1], L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, ((x - s[0]) * dx + (y - s[1]) * dy) / L)) : 0; if (Math.hypot(x - s[0] - t * dx, y - s[1] - t * dy) < r) return true; }
+  return false;
+}
+function freeSpot(fid, x, y) {   // 막혀 있으면 가까운 빈 곳 찾기
+  if (!blocked(fid, x, y)) return [x, y];
+  for (let r = 0.3; r < 6; r += 0.3) for (let a = 0; a < 6.28; a += 0.4) { const X = x + Math.cos(a) * r, Y = y + Math.sin(a) * r; if (!blocked(fid, X, Y)) return [X, Y]; }
+  return [x, y];
+}
+const hud = document.createElement('div'); hud.id = 'walkHud';
+hud.innerHTML = `<div class="wt"><b id="wFloor">1층</b><span>마우스 끌기: 둘러보기 · W A S D / 방향키: 걷기 · Shift: 빠르게 · Q/E: 위·아래층 · Esc: 나가기</span></div>
+<div class="wb"><button id="wUp">▲ 위층</button><button id="wDn">▼ 아래층</button><button id="wExit">나가기</button></div>
+<div class="wpad"><button data-k="KeyW">▲</button><button data-k="KeyA">◀</button><button data-k="KeyS">▼</button><button data-k="KeyD">▶</button></div>`;
+document.body.appendChild(hud);
+function walkCam() {
+  const f = byId[WALK.f]; camera.position.set(WALK.x, f.level + explodeOffset(f) + 1.6, -WALK.y);
+  const cp = Math.cos(WALK.pitch); camera.lookAt(WALK.x + Math.cos(WALK.yaw) * cp, camera.position.y + Math.sin(WALK.pitch), -(WALK.y + Math.sin(WALK.yaw) * cp));
+}
+function walkFloor(fid) {
+  WALK.f = fid; [WALK.x, WALK.y] = freeSpot(fid, WALK.x, WALK.y);
+  document.getElementById('wFloor').textContent = byId[fid].name;
+  if (sel !== 'RF') { sel = 'RF'; update(); }
+}
+function startWalk(fid, x, y, yaw) {
+  setSection(null); fly = null; if (explodeT) { explodeT = 0; document.getElementById('tExplode').checked = false; }
+  if (fid) { WALK.x = x; WALK.y = y; WALK.yaw = yaw; WALK.pitch = 0; }
+  else {   // 아이레벨 시점에서 시작하면 그 자리에서, 아니면 1층 입구
+    const on = document.querySelector('.eyes button.on');
+    if (on) { const e = EYES[+on.dataset.eye]; WALK.x = e[1]; WALK.y = e[2]; WALK.yaw = Math.atan2(e[4] - e[2], e[3] - e[1]); fid = e[0]; }
+    else { fid = 'F1'; WALK.x = 8.0; WALK.y = 2.0; WALK.yaw = Math.PI / 2; }
+    WALK.pitch = 0;
+  }
+  WALK.on = true; controls.enabled = false; camera.fov = 70; camera.updateProjectionMatrix();
+  walkFloor(fid); hud.classList.add('on'); WALK.last = performance.now(); walkCam();
+}
+function stopWalk() {
+  WALK.on = false; controls.enabled = true; hud.classList.remove('on'); WALK.keys = {};
+  const d = new THREE.Vector3(); camera.getWorldDirection(d); controls.target.copy(camera.position).addScaledVector(d, 4); camera.fov = 60; camera.updateProjectionMatrix();
+}
+function walkStep() {
+  const now = performance.now(), dt = Math.min(0.1, (now - WALK.last) / 1000); WALK.last = now;
+  const k = WALK.keys, sp = (k.ShiftLeft || k.ShiftRight ? 3.2 : 1.4) * dt;
+  let fw = (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0), st = (k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0);
+  if (fw || st) {
+    const cx = Math.cos(WALK.yaw), cy = Math.sin(WALK.yaw), dx = (cx * fw + cy * st) * sp, dy = (cy * fw - cx * st) * sp;
+    if (!blocked(WALK.f, WALK.x + dx, WALK.y)) WALK.x += dx;     // 벽을 만나면 벽을 따라 미끄러짐
+    if (!blocked(WALK.f, WALK.x, WALK.y + dy)) WALK.y += dy;
+  }
+  walkCam();
+}
+function walkLevel(d) { const i = WALK_FLOORS.indexOf(WALK.f) + d; if (i >= 0 && i < WALK_FLOORS.length) walkFloor(WALK_FLOORS[i]); }
+addEventListener('keydown', e => { if (!WALK.on) return; if (e.code === 'Escape') return stopWalk(); if (e.code === 'KeyE') return walkLevel(1); if (e.code === 'KeyQ') return walkLevel(-1); WALK.keys[e.code] = true; if (e.code.startsWith('Arrow')) e.preventDefault(); });
+addEventListener('keyup', e => { WALK.keys[e.code] = false; });
+{ let drag = null; const el = renderer.domElement;
+  el.addEventListener('pointerdown', e => { if (WALK.on) drag = [e.clientX, e.clientY]; });
+  addEventListener('pointermove', e => { if (!WALK.on || !drag) return; WALK.yaw -= (e.clientX - drag[0]) * 0.004; WALK.pitch = Math.max(-1.2, Math.min(1.2, WALK.pitch - (e.clientY - drag[1]) * 0.004)); drag = [e.clientX, e.clientY]; });
+  addEventListener('pointerup', () => drag = null); }
+document.getElementById('wUp').onclick = () => walkLevel(1); document.getElementById('wDn').onclick = () => walkLevel(-1); document.getElementById('wExit').onclick = stopWalk;
+hud.querySelectorAll('.wpad button').forEach(bt => { const k = bt.dataset.k; bt.onpointerdown = e => { e.preventDefault(); WALK.keys[k] = true; }; bt.onpointerup = bt.onpointerleave = () => WALK.keys[k] = false; });
+document.getElementById('bWalk').onclick = () => startWalk();
+
+// ---------- VR (WebXR) ----------
+renderer.xr.enabled = true;
+const rig = new THREE.Group(); scene.add(rig);
+let vrSnap = 0;
+renderer.xr.addEventListener('sessionstart', () => {
+  if (!WALK.on) startWalk(); hud.classList.remove('on');
+  rig.add(camera); camera.position.set(0, 0, 0); camera.rotation.set(0, 0, 0);
+});
+renderer.xr.addEventListener('sessionend', () => { scene.add(camera); rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); stopWalk(); });
+function vrStep() {   // VR에서는 walkStep 대신: 머리 방향으로 스틱 이동
+  const s = renderer.xr.getSession(); if (!s) return;
+  const head = renderer.xr.getCamera(); const dir = new THREE.Vector3(); head.getWorldDirection(dir);
+  const yaw = Math.atan2(-dir.z, dir.x);
+  for (const src of s.inputSources) {
+    const gp = src.gamepad; if (!gp) continue; const ax = gp.axes.length >= 4 ? [gp.axes[2], gp.axes[3]] : [gp.axes[0], gp.axes[1]];
+    if (src.handedness === 'left') {
+      const fw = -ax[1], st = ax[0], sp = 0.03;
+      if (Math.abs(fw) > 0.15 || Math.abs(st) > 0.15) { const dx = (Math.cos(yaw) * fw + Math.sin(yaw) * st) * sp, dy = (Math.sin(yaw) * fw - Math.cos(yaw) * st) * sp;
+        if (!blocked(WALK.f, WALK.x + dx, WALK.y)) WALK.x += dx; if (!blocked(WALK.f, WALK.x, WALK.y + dy)) WALK.y += dy; }
+      if (gp.buttons[4] && gp.buttons[4].pressed && !src._b) { walkLevel(-1); } src._b = gp.buttons[4] && gp.buttons[4].pressed;   // X: 아래층
+    } else {
+      if (Math.abs(ax[0]) > 0.7 && !vrSnap) { rig.rotation.y -= Math.sign(ax[0]) * Math.PI / 6; vrSnap = 1; } else if (Math.abs(ax[0]) < 0.3) vrSnap = 0;   // 30° 끊어 돌기
+      if (gp.buttons[4] && gp.buttons[4].pressed && !src._b) { walkLevel(1); } src._b = gp.buttons[4] && gp.buttons[4].pressed;   // A: 위층
+    }
+  }
+  const f = byId[WALK.f]; rig.position.set(WALK.x, f.level, -WALK.y);
+}
+const _walkStep = walkStep;
+walkStep = function () { if (renderer.xr.isPresenting) vrStep(); else _walkStep(); };
+const vrBtn = document.getElementById('bVR');
+if (navigator.xr && navigator.xr.isSessionSupported) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+  if (!ok) { vrBtn.disabled = true; vrBtn.title = 'VR 헤드셋(Quest 등)의 브라우저에서 열면 사용할 수 있어요'; return; }
+  vrBtn.onclick = async () => { const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] }); renderer.xr.setReferenceSpaceType('local-floor'); await renderer.xr.setSession(s); };
+}).catch(() => vrBtn.disabled = true); else { vrBtn.disabled = true; vrBtn.title = 'VR 헤드셋(Quest 등)의 브라우저에서 열면 사용할 수 있어요'; }
+window.__walk = (f, x, y, yaw, keys, ms) => { startWalk(f, x, y, yaw); };
+/* ---------- 자동 둘러보기: 입구 → 1층 → 엘리베이터로 층마다 → 7층
+   경로점 [층, x, y, 바라볼 x, 바라볼 y, 머무는 초] (평면 m). 층을 바꿀 때는 엘리베이터 앞(4.3, 13.0)에서 위로 이동 */
+const TOUR_PTS = [
+  ['F1', 8.0, -6.0, 8.0, 4.0, 0],
+  ['F1', 8.0, 0.6, 8.2, 8.0, 1],
+  ['F1', 7.6, 3.3, 9.0, 9.5, 1],
+  ['F1', 10.95, 4.43, null, null, 0],
+  ['F1', 10.8, 6.8, 7.5, 9.0, 1.5],
+  ['F1', 11.4, 10.8, null, null, 0],
+  ['F1', 12.3, 12.2, 8.5, 8.0, 1],
+  ['F1', 11.2, 14.2, null, null, 0],
+  ['F1', 8.3, 14.6, 6.2, 15.3, 1],
+  ['F1', 4.3, 13.0, 4.3, 15.5, 0.5],
+  ['F2', 4.3, 13.0, 9.0, 13.5, 0.5],
+  ['F2', 7.0, 13.3, 9.0, 14.0, 1],
+  ['F2', 13.9, 12.7, 8.2, 13.8, 1.5],
+  ['F2', 4.6, 8.0, 3.0, 3.5, 1],
+  ['F2', 3.8, 3.6, 1.5, 3.5, 1],
+  ['F2', 4.3, 13.0, 4.3, 15.5, 0.5],
+  ['F3', 4.3, 13.0, 7.06, 11.83, 0.5],
+  ['F3', 6.0, 12.2, null, null, 0],
+  ['F3', 8.2, 13.4, 6.0, 15.3, 1.5],
+  ['F3', 4.5, 10.0, 2.0, 9.5, 1],
+  ['F3', 4.3, 4.0, 1.4, 4.78, 1],
+  ['F3', 4.3, 13.0, 4.3, 15.5, 0.5],
+  ['F4', 4.3, 13.0, 8.0, 13.5, 0.5],
+  ['F4', 6.0, 12.2, null, null, 0],
+  ['F4', 7.5, 12.6, 10.0, 14.0, 1],
+  ['F4', 10.6, 7.3, 6.0, 7.6, 1.5],
+  ['F4', 7.0, 6.2, null, null, 0],
+  ['F4', 5.45, 4.83, null, null, 0],
+  ['F4', 5.0, 5.6, null, null, 0],
+  ['F4', 4.8, 5.8, null, null, 0],
+  ['F4', 4.6, 5.8, null, null, 0],
+  ['F4', 4.4, 6.0, 2.0, 2.5, 1],
+  ['F4', 4.3, 13.0, 4.3, 15.5, 0.5],
+  ['F5', 4.3, 13.0, 5.07, 15.9, 0.5],
+  ['F5', 5.2, 16.2, null, null, 0],
+  ['F5', 6.2, 16.2, null, null, 0],
+  ['F5', 6.2, 12.5, 10.2, 14.7, 1.5],
+  ['F5', 6.0, 16.4, null, null, 0],
+  ['F5', 5.2, 16.2, null, null, 0],
+  ['F5', 4.4, 13.6, null, null, 0],
+  ['F5', 5.6, 11.2, null, null, 0],
+  ['F5', 10.6, 4.8, 5.6, 10.6, 1.5],
+  ['F5', 10.8, 11.4, null, null, 0],
+  ['F5', 11.7, 11.3, 13.1, 7.4, 1],
+  ['F5', 5.2, 11.6, null, null, 0],
+  ['F5', 4.3, 13.0, 4.3, 15.5, 0.5],
+  ['F7', 4.3, 13.0, 4.5, 10.0, 0.5],
+  ['F7', 5.08, 9.32, null, null, 0],
+  ['F7', 5.0, 9.3, 7.86, 8.41, 0.5],
+  ['F7', 4.8, 10.4, null, null, 0],
+  ['F7', 3.8, 10.0, null, null, 0],
+  ['F7', 3.3, 1.5, 4.9, 6.8, 1.5],
+  ['F7', 6.4, 2.0, null, null, 0],
+  ['F7', 7.4, 4.3, 9.4, 6.0, 1],
+  ['F7', 9.4, 3.3, 6.1, 6.2, 1.5],
+  ['F7', 10.0, 8.6, 12.0, 8.2, 1],
+  ['F7', 13.2, 7.2, null, null, 0],
+  ['F7', 15.0, 9.8, null, null, 0],
+  ['F7', 12.4, 12.7, 14.1, 10.3, 1.5],
+];
+const TOUR = { on: false, i: 0, seg: null, hold: 0, last: 0, cam: new THREE.Vector3(), look: new THREE.Vector3() };
+// 경로점 i의 카메라 위치와 바라보는 점 (바라볼 점이 없는 중간 경유점은 다음 경유점 쪽을 봄)
+const tp = i => { const p = TOUR_PTS[i], f = byId[p[0]]; let lx = p[3], ly = p[4];
+  if (lx === null) { const q = TOUR_PTS[Math.min(i + 1, TOUR_PTS.length - 1)]; const dx = q[1] - p[1], dy = q[2] - p[2], d = Math.hypot(dx, dy) || 1; lx = p[1] + dx / d * 3; ly = p[2] + dy / d * 3; }
+  return [new THREE.Vector3(p[1], f.level + 1.6, -p[2]), new THREE.Vector3(lx, f.level + 1.45, -ly)]; };
+function startTour() {
+  if (WALK.on) stopWalk(); setSection(null); fly = null;
+  if (explodeT) { explodeT = 0; document.getElementById('tExplode').checked = false; }
+  if (sel !== 'RF') { sel = 'RF'; update(); }
+  doorsOpen = true; document.getElementById('bDoor').textContent = '문 닫기';   // 둘러보는 동안 문을 열어 둠
+  TOUR.on = true; TOUR.i = 0; TOUR.hold = 0; TOUR.seg = null; TOUR.last = performance.now();
+  const [p, l] = tp(0); TOUR.cam.copy(p); TOUR.look.copy(l);
+  controls.enabled = false; camera.fov = 65; camera.updateProjectionMatrix();
+  document.getElementById('bTour').textContent = '자동 둘러보기 멈추기'; tourMsg();
+}
+function stopTour() {
+  TOUR.on = false; controls.enabled = true; controls.target.copy(TOUR.look); camera.fov = 60; camera.updateProjectionMatrix();
+  document.getElementById('bTour').textContent = '자동 둘러보기 (입구부터 전 층)'; document.getElementById('tourMsg').textContent = '';
+}
+function tourMsg() { const p = TOUR_PTS[Math.min(TOUR.i, TOUR_PTS.length - 1)]; document.getElementById('tourMsg').textContent = `자동 둘러보기 — ${byId[p[0]].name} (${TOUR.i + 1}/${TOUR_PTS.length})`; }
+function tourStep() {
+  const now = performance.now(), dt = Math.min(0.1, (now - TOUR.last) / 1000); TOUR.last = now;
+  if (!TOUR.seg) {
+    if (TOUR.hold > 0) { TOUR.hold -= dt; }
+    else if (TOUR.i >= TOUR_PTS.length - 1) { stopTour(); return; }
+    else {
+      const [p0, l0] = [TOUR.cam.clone(), TOUR.look.clone()], [p1, l1] = tp(TOUR.i + 1);
+      const vertical = TOUR_PTS[TOUR.i][0] !== TOUR_PTS[TOUR.i + 1][0];
+      const dur = vertical ? Math.abs(p1.y - p0.y) / 2.2 + 0.6 : Math.max(1.2, p0.distanceTo(p1) / 1.3);
+      TOUR.seg = { p0, l0, p1, l1, t: 0, dur };
+    }
+  }
+  if (TOUR.seg) {
+    const s = TOUR.seg; s.t = Math.min(1, s.t + dt / s.dur);
+    const via0 = TOUR_PTS[TOUR.i][3] === null, via1 = TOUR_PTS[TOUR.i + 1][3] === null;   // 경유점이면 속도를 줄이지 않음
+    const e = via0 && via1 ? s.t : via0 ? 1 - Math.pow(1 - s.t, 2) : via1 ? s.t * s.t : (s.t < 0.5 ? 2 * s.t * s.t : 1 - Math.pow(-2 * s.t + 2, 2) / 2);
+    TOUR.cam.lerpVectors(s.p0, s.p1, e);
+    // 걸을 때는 가는 방향을 보다가 도착하면서 목표를 봄
+    const ahead = s.p1.clone().sub(s.p0); ahead.y = 0; const goLook = ahead.lengthSq() > 0.01 ? TOUR.cam.clone().add(ahead.normalize().multiplyScalar(3)).setY(TOUR.cam.y - 0.1) : s.l1;
+    const w = Math.min(1, Math.max(0, (s.t - 0.55) / 0.45)), w0 = Math.max(0, 1 - s.t / 0.3);
+    TOUR.look.copy(goLook).lerp(s.l1, w).lerp(s.l0, w0 * (1 - w));
+    if (s.t >= 1) { TOUR.i++; TOUR.seg = null; TOUR.hold = TOUR_PTS[TOUR.i][5]; tourMsg(); }
+  }
+  camera.position.copy(TOUR.cam); camera.lookAt(TOUR.look);
+}
+document.getElementById('bTour').onclick = () => TOUR.on ? stopTour() : startTour();
+document.getElementById('bDoor').onclick = () => { doorsOpen = !doorsOpen; document.getElementById('bDoor').textContent = doorsOpen ? '문 닫기' : '문 열기'; };
+document.getElementById('bSolid').onchange = e => { WALK.solid = e.target.checked; };
+addEventListener('keydown', e => { if (TOUR.on && e.code === 'Escape') stopTour(); });
+window.__tour = (i, t) => { startTour(); TOUR.i = i; const [p, l] = tp(i); TOUR.cam.copy(p); TOUR.look.copy(l); TOUR.hold = t ? 1e9 : 0; };
+renderer.setAnimationLoop(tick);
 window.__setCam = (p, t, fov) => { fly = null; camera.position.set(...p); controls.target.set(...t); if (fov) { camera.fov = fov; camera.updateProjectionMatrix(); } controls.update(); };
 window.__ready = true;
 </script>
